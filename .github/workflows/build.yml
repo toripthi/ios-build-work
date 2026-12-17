@@ -1,0 +1,70 @@
+name: Build iOS app
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/build.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out upstream v0.3.1
+        uses: actions/checkout@v4
+        with:
+          repository: Corvelis/irodori-tts-coreml
+          ref: v0.3.1
+          path: upstream
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          git -C upstream rev-parse HEAD
+
+      - name: Build unsigned iOS app
+        run: |
+          xcodebuild \
+            -project upstream/Examples/IrodoriV5Trial.xcodeproj \
+            -scheme IrodoriV5Trial \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY='' \
+            build
+
+      - name: Package and inspect IPA
+        run: |
+          set -euo pipefail
+          APP="DerivedData/Build/Products/Release-iphoneos/IrodoriV5Trial.app"
+          test -d "$APP"
+          test -x "$APP/IrodoriV5Trial"
+          plutil -p "$APP/Info.plist"
+          file "$APP/IrodoriV5Trial"
+          lipo -info "$APP/IrodoriV5Trial"
+          otool -l "$APP/IrodoriV5Trial" | grep -A3 -E 'LC_BUILD_VERSION|LC_VERSION_MIN_IPHONEOS' || true
+          rm -rf Payload app-unsigned.ipa
+          mkdir Payload
+          cp -R "$APP" Payload/
+          ditto -c -k --sequesterRsrc --keepParent Payload app-unsigned.ipa
+          unzip -l app-unsigned.ipa
+          ls -l app-unsigned.ipa
+          shasum -a 256 app-unsigned.ipa | tee app-unsigned.ipa.sha256
+
+      - name: Publish build output
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${{ github.run_number }}" \
+            app-unsigned.ipa app-unsigned.ipa.sha256 \
+            --repo "${{ github.repository }}" \
+            --title "build ${{ github.run_number }}" \
+            --notes "Unsigned iOS build output."
